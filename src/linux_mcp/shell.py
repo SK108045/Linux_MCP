@@ -100,7 +100,7 @@ async def execute_command(
         stdout, stderr = await asyncio.wait_for(
             asyncio.shield(communicate_task), timeout=timeout_seconds
         )
-    except asyncio.TimeoutError:
+    except TimeoutError:
         timed_out = True
         try:
             os.killpg(process.pid, signal.SIGTERM)
@@ -110,7 +110,7 @@ async def execute_command(
             stdout, stderr = await asyncio.wait_for(
                 asyncio.shield(communicate_task), timeout=5
             )
-        except asyncio.TimeoutError:
+        except TimeoutError:
             try:
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
@@ -124,7 +124,7 @@ async def execute_command(
             pass
         try:
             await asyncio.wait_for(asyncio.shield(communicate_task), timeout=5)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             try:
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
