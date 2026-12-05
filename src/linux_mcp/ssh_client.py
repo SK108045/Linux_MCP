@@ -11,10 +11,11 @@ import posixpath
 import shlex
 import stat
 import time
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, AsyncIterator
+from typing import Any
 
 import asyncssh
 
