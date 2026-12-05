@@ -81,7 +81,8 @@ Wait until linux-mcp.oraforgetech.com resolves to the server.
 
     sudo apt update
     sudo apt install -y git python3-venv openssh-client openssh-server nginx certbot python3-certbot-nginx
-    sudo useradd --system --home-dir /opt/linux-mcp --shell /usr/sbin/nologin linux-mcp
+    id -u linux-mcp >/dev/null 2>&1 || sudo useradd --system --home-dir /opt/linux-mcp --shell /usr/sbin/nologin linux-mcp
+    sudo systemctl enable --now ssh
 
 If the service user already exists, do not create it again.
 
