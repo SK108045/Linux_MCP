@@ -57,7 +57,7 @@ Set the public URL and allowed host to the DNS name you configure. Do not use th
 
 ## Deploy on your server
 
-Recommended hostname: `linux-mcp.oraforgetech.com` (create an A record pointing to your server's public IP). You can use another domain, but `MCP_PUBLIC_URL`, `MCP_ALLOWED_HOSTS`, Nginx and the OAuth redirect allowlist must agree.
+Recommended hostname: `linux-mcp.tech.com` (create an A record pointing to your server's public IP). You can use another domain, but `MCP_PUBLIC_URL`, `MCP_ALLOWED_HOSTS`, Nginx and the OAuth redirect allowlist must agree.
 
 ### 1. Install the application
 
@@ -85,8 +85,8 @@ Set at least:
 MCP_TRANSPORT=streamable-http
 MCP_HOST=127.0.0.1
 MCP_PORT=5000
-MCP_PUBLIC_URL=https://linux-mcp.oraforgetech.com
-MCP_ALLOWED_HOSTS=linux-mcp.oraforgetech.com
+MCP_PUBLIC_URL=https://linux-mcp.tech.com
+MCP_ALLOWED_HOSTS=linux-mcp.tech.com
 OAUTH_OWNER_PASSWORD=<output from openssl rand -base64 32>
 OAUTH_ALLOWED_REDIRECT_HOSTS=chatgpt.com,chat.openai.com,platform.openai.com,claude.ai,localhost,127.0.0.1,gemini.google.com,aistudio.google.com
 OAUTH_DB_PATH=/opt/linux-mcp/data/oauth.sqlite3
@@ -114,7 +114,7 @@ sudo cp deploy/nginx-linux-mcp.conf /etc/nginx/sites-available/linux-mcp
 sudo ln -s /etc/nginx/sites-available/linux-mcp /etc/nginx/sites-enabled/linux-mcp
 sudo nginx -t
 sudo systemctl reload nginx
-sudo certbot --nginx -d linux-mcp.oraforgetech.com
+sudo certbot --nginx -d linux-mcp.tech.com
 ```
 
 Allow inbound ports 80 and 443. Do **not** open port 5000 publicly. Nginx forwards HTTPS requests to the local application port and preserves streaming responses.
@@ -122,8 +122,8 @@ Allow inbound ports 80 and 443. Do **not** open port 5000 publicly. Nginx forwar
 Check:
 
 ```bash
-curl -fsS https://linux-mcp.oraforgetech.com/health
-curl -fsS https://linux-mcp.oraforgetech.com/.well-known/oauth-authorization-server
+curl -fsS https://linux-mcp.tech.com/health
+curl -fsS https://linux-mcp.tech.com/.well-known/oauth-authorization-server
 ```
 
 Expected health response:
@@ -134,7 +134,7 @@ Expected health response:
 
 MCP endpoint:
 
-`https://linux-mcp.oraforgetech.com/mcp`
+`https://linux-mcp.tech.com/mcp`
 
 ## Connect AI clients
 
@@ -166,7 +166,7 @@ Gemini CLI supports OAuth discovery for remote MCP servers over HTTP. Add this s
 {
   "mcpServers": {
     "linux-server": {
-      "url": "https://linux-mcp.oraforgetech.com/mcp"
+      "url": "https://linux-mcp.tech.com/mcp"
     }
   }
 }
