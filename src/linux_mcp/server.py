@@ -1,14 +1,11 @@
-"""MCP server exposing Linux host information and unrestricted Bash execution."""
+"""OAuth-protected MCP tools for coding on a remote Linux host over SSH."""
 
 from __future__ import annotations
 
 import argparse
 import logging
 import os
-import platform
-import shutil
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 import uvicorn
@@ -18,7 +15,14 @@ from mcp.server.transport_security import TransportSecuritySettings
 
 from .config import Settings
 from .oauth import OwnerOAuthProvider, register_owner_routes
-from .shell import execute_command
+from .ssh_client import (
+    execute_remote_command,
+    get_remote_file_info,
+    list_remote_directory,
+    open_ssh,
+    read_remote_file,
+    write_remote_file,
+)
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO").upper(),
@@ -30,69 +34,119 @@ _TOOL_FUNCTIONS: list[Callable[..., Any]] = []
 
 
 def tool(function: Callable[..., Any]) -> Callable[..., Any]:
-    """Register a tool when a server instance is built."""
+    """Register an MCP tool when a server instance is built."""
     _TOOL_FUNCTIONS.append(function)
     return function
 
 
 def build_server(**server_kwargs: Any) -> MCPServer:
-    server = MCPServer("Oraforge Linux MCP", **server_kwargs)
+    server = MCPServer("Oraforge SSH Linux MCP", **server_kwargs)
     for function in _TOOL_FUNCTIONS:
         server.add_tool(function)
     return server
 
 
 @tool
-def get_host_info() -> dict[str, Any]:
-    """Get hostname, OS, kernel, uptime, running user, root status and root filesystem usage."""
-    try:
-        uptime_seconds = int(float(Path("/proc/uptime").read_text().split()[0]))
-    except (OSError, ValueError, IndexError):
-        uptime_seconds = None
-
-    usage = shutil.disk_usage("/")
+async def get_remote_host_info() -> dict[str, Any]:
+    """Connect over SSH and report the remote hostname, user, UID, OS, kernel, uptime and disk."""
+    settings = Settings.from_env()
+    async with open_ssh(settings) as connection:
+        result = await connection.run(
+            "printf 'hostname='; hostname; "
+            "printf 'user='; id -un; "
+            "printf 'uid='; id -u; "
+            "printf 'kernel='; uname -sr; "
+            "printf 'os='; . /etc/os-release 2>/dev/null; "
+            "printf '%s\\n' \"\${PRETTY_NAME:-unknown}\"; "
+            "printf 'uptime='; uptime -p; "
+            "printf 'disk='; df -hP / | tail -n 1",
+            check=False,
+            timeout=settings.ssh_connect_timeout_seconds * 2,
+        )
     return {
-        "hostname": platform.node(),
-        "system": platform.system(),
-        "release": platform.release(),
-        "version": platform.version(),
-        "machine": platform.machine(),
-        "python": platform.python_version(),
-        "os_user": os.getenv("USER", str(os.getuid())),
-        "uid": os.getuid(),
-        "is_root": os.geteuid() == 0,
-        "uptime_seconds": uptime_seconds,
-        "disk_root": {
-            "total_bytes": usage.total,
-            "used_bytes": usage.used,
-            "free_bytes": usage.free,
-        },
+        "ssh_target": f"{settings.ssh_username}@{settings.ssh_host}:{settings.ssh_port}",
+        "exit_code": result.exit_status,
+        "details": result.stdout,
+        "stderr": result.stderr,
+        "is_root": settings.ssh_username == "root",
     }
 
 
 @tool
-async def run_command(
+async def ssh_exec(
     command: str,
     working_directory: str = "",
     timeout_seconds: int = 120,
 ) -> dict[str, Any]:
-    """Execute an unrestricted Bash command on this Linux host as the MCP service user.
+    """Execute an unrestricted Bash command on the SSH target.
 
-    This is a full administrative shell, not a sandbox. A root-run service grants root
-    access. Use working_directory to select a directory and timeout_seconds to bound the
-    foreground command (1..COMMAND_MAX_TIMEOUT_SECONDS). Returns stdout, stderr and exit code.
+    Commands execute as SSH_USERNAME (configured as root by default). This is a real
+    remote SSH session, not a local shell. Full root SSH grants full control of the
+    target: files, packages, processes, services, networking and the operating system.
+    Use working_directory to choose the remote cwd. Returns stdout, stderr, exit status,
+    timeout state and audit metadata.
     """
     settings = Settings.from_env()
-    return await execute_command(
+    return await execute_remote_command(
         command,
         working_directory=working_directory or settings.default_working_directory,
         timeout_seconds=timeout_seconds,
-        shell_path=settings.shell_path,
-        max_timeout_seconds=settings.command_max_timeout_seconds,
-        max_command_length=settings.max_command_length,
-        max_output_bytes=settings.max_output_bytes,
-        audit_path=settings.command_audit_log,
+        settings=settings,
     )
+
+
+@tool
+async def ssh_read_file(
+    path: str,
+    max_bytes: int = 262144,
+) -> dict[str, Any]:
+    """Read a remote UTF-8 text file over SFTP (up to MAX_FILE_BYTES)."""
+    settings = Settings.from_env()
+    return await read_remote_file(path, max_bytes=max_bytes, settings=settings)
+
+
+@tool
+async def ssh_write_file(
+    path: str,
+    content: str,
+    file_mode: int = 0o644,
+    create_parents: bool = False,
+) -> dict[str, Any]:
+    """Write/replace a remote UTF-8 text file over SFTP using an atomic rename.
+
+    Use file_mode such as 420 (decimal 0644) or 384 (decimal 0600).
+    """
+    settings = Settings.from_env()
+    return await write_remote_file(
+        path,
+        content,
+        file_mode=file_mode,
+        create_parents=create_parents,
+        settings=settings,
+    )
+
+
+@tool
+async def ssh_list_directory(
+    path: str,
+    include_hidden: bool = True,
+    limit: int = 200,
+) -> dict[str, Any]:
+    """List remote directory entries over SFTP, with type, size and permissions."""
+    settings = Settings.from_env()
+    return await list_remote_directory(
+        path,
+        include_hidden=include_hidden,
+        limit=limit,
+        settings=settings,
+    )
+
+
+@tool
+async def ssh_get_file_info(path: str) -> dict[str, Any]:
+    """Get remote file/directory metadata such as type, size, owner IDs and permissions."""
+    settings = Settings.from_env()
+    return await get_remote_file_info(path, settings=settings)
 
 
 def build_oauth_app(settings: Settings, security: TransportSecuritySettings) -> Any:
@@ -121,7 +175,7 @@ def build_oauth_app(settings: Settings, security: TransportSecuritySettings) -> 
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Oraforge Linux MCP server")
+    parser = argparse.ArgumentParser(description="Oraforge SSH Linux MCP server")
     parser.add_argument(
         "--transport",
         choices=("stdio", "streamable-http"),
@@ -133,7 +187,7 @@ def main() -> None:
     transport = args.transport or settings.mcp_transport
 
     if transport == "stdio":
-        logger.info("Starting local Linux MCP over stdio.")
+        logger.info("Starting local SSH MCP over stdio.")
         build_server().run(transport="stdio")
         return
     if transport != "streamable-http":
@@ -143,9 +197,12 @@ def main() -> None:
     security = TransportSecuritySettings(allowed_hosts=list(settings.allowed_hosts))
     app = build_oauth_app(settings, security)
     logger.info(
-        "Starting OAuth-protected Streamable HTTP MCP on %s:%s",
+        "Starting OAuth-protected SSH MCP on %s:%s; SSH target %s@%s:%s",
         settings.mcp_host,
         settings.mcp_port,
+        settings.ssh_username,
+        settings.ssh_host,
+        settings.ssh_port,
     )
     uvicorn.run(
         app,
