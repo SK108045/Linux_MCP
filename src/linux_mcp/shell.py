@@ -107,13 +107,30 @@ async def execute_command(
         except ProcessLookupError:
             pass
         try:
-            stdout, stderr = await asyncio.wait_for(communicate_task, timeout=5)
+            stdout, stderr = await asyncio.wait_for(
+                asyncio.shield(communicate_task), timeout=5
+            )
         except asyncio.TimeoutError:
             try:
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
             stdout, stderr = await communicate_task
+    except asyncio.CancelledError:
+        # A disconnected MCP client must not leave a root shell running.
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            await asyncio.wait_for(asyncio.shield(communicate_task), timeout=5)
+        except asyncio.TimeoutError:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            await communicate_task
+        raise
 
     duration = round(time.monotonic() - started, 3)
     stdout_text, stderr_text, truncated = _decode_bounded(
