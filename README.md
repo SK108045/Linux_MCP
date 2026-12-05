@@ -57,7 +57,7 @@ Set the public URL and allowed host to the DNS name you configure. Do not use th
 
 ## Deploy on your server
 
-Recommended hostname: `linux-mcp.oraforgetech.com` (create an A record pointing to `167.17.74.222`). You can use another domain, but `MCP_PUBLIC_URL`, `MCP_ALLOWED_HOSTS`, Nginx and the OAuth redirect allowlist must agree.
+Recommended hostname: `linux-mcp.oraforgetech.com` (create an A record pointing to your server's public IP). You can use another domain, but `MCP_PUBLIC_URL`, `MCP_ALLOWED_HOSTS`, Nginx and the OAuth redirect allowlist must agree.
 
 ### 1. Install the application
 
