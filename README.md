@@ -1,4 +1,4 @@
-# Oraforge Linux SSH MCP
+#  Linux SSH MCP
 
 A remote SSH coding-agent bridge for ChatGPT, Claude and Gemini.
 
@@ -24,7 +24,7 @@ This gives a coding-capable model the primitives to inspect a repository, read a
               |
               | HTTPS + MCP Streamable HTTP + OAuth
               v
-    linux-mcp.oraforgetech.com/mcp
+    linux-mcp.tech.com/mcp
               |
               | AsyncSSH (Ed25519 private key + verified host key)
               v
@@ -68,7 +68,7 @@ Treat that key as exposed. Do not copy it into this deployment. Generate a new d
 
 ## Deploy on the Ubuntu server
 
-The examples use linux-mcp.oraforgetech.com and a gateway installed on the same machine as the SSH target. Replace the hostname with the actual DNS name you use.
+The examples use linux-mcp.tech.com and a gateway installed on the same machine as the SSH target. Replace the hostname with the actual DNS name you use.
 
 ### 1. Point DNS to the server
 
@@ -78,7 +78,7 @@ Create an A record:
 | --- | --- | --- |
 | A | linux-mcp | Public IP of the Ubuntu server |
 
-Wait until linux-mcp.oraforgetech.com resolves to the server.
+Wait until linux-mcp.tech.com resolves to the server.
 
 ### 2. Install system packages and create the service user
 
@@ -171,8 +171,8 @@ Set these values (use the exact DNS hostname you pointed at the server):
     MCP_TRANSPORT=streamable-http
     MCP_HOST=127.0.0.1
     MCP_PORT=5000
-    MCP_PUBLIC_URL=https://linux-mcp.oraforgetech.com
-    MCP_ALLOWED_HOSTS=linux-mcp.oraforgetech.com
+    MCP_PUBLIC_URL=https://linux-mcp.tech.com
+    MCP_ALLOWED_HOSTS=linux-mcp.tech.com
     OAUTH_OWNER_PASSWORD=<paste a newly generated unique passphrase>
     OAUTH_DB_PATH=/opt/linux-mcp/data/oauth.sqlite3
     OAUTH_ALLOWED_REDIRECT_HOSTS=chatgpt.com,chat.openai.com,platform.openai.com,claude.ai,claude.com,anthropic.com,console.anthropic.com,localhost,127.0.0.1,gemini.google.com,aistudio.google.com,oauth-redirect.googleusercontent.com,oauth-redirect-sandbox.googleusercontent.com,oauth-redirect-test.googleusercontent.com
@@ -213,22 +213,22 @@ The app listens only on 127.0.0.1:5000. The process runs as local user linux-mcp
     sudo ln -s /etc/nginx/sites-available/linux-mcp /etc/nginx/sites-enabled/linux-mcp
     sudo nginx -t
     sudo systemctl reload nginx
-    sudo certbot --nginx -d linux-mcp.oraforgetech.com
+    sudo certbot --nginx -d linux-mcp.tech.com
 
 Open inbound ports 80 and 443. Do not expose 5000 publicly.
 
 Verify:
 
-    curl -fsS https://linux-mcp.oraforgetech.com/health
-    curl -fsS https://linux-mcp.oraforgetech.com/.well-known/oauth-authorization-server
+    curl -fsS https://linux-mcp.tech.com/health
+    curl -fsS https://linux-mcp.tech.com/.well-known/oauth-authorization-server
 
-MCP URL: https://linux-mcp.oraforgetech.com/mcp
+MCP URL: https://linux-mcp.tech.com/mcp
 
 ## Connect the AI coding clients
 
 ### ChatGPT
 
-Add a custom remote MCP connector with URL https://linux-mcp.oraforgetech.com/mcp, select OAuth, complete the owner approval page, and approve the connection. Then use a coding-capable ChatGPT workflow and ask it to inspect the remote repository through the SSH tools.
+Add a custom remote MCP connector with URL https://linux-mcp.tech.com/mcp, select OAuth, complete the owner approval page, and approve the connection. Then use a coding-capable ChatGPT workflow and ask it to inspect the remote repository through the SSH tools.
 
 ### Claude
 
@@ -241,7 +241,7 @@ Add the following under mcpServers in ~/.gemini/settings.json:
     {
       "mcpServers": {
         "linux-server": {
-          "url": "https://linux-mcp.oraforgetech.com/mcp"
+          "url": "https://linux-mcp.tech.com/mcp"
         }
       }
     }
