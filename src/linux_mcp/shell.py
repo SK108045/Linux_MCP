@@ -145,13 +145,12 @@ async def execute_command(
 
     # A background child can inherit the pipes even after Bash exits. Give it a
     # short grace period, then stop remaining descendants so the MCP call can return.
+    read_task = asyncio.gather(stdout_task, stderr_task)
     try:
-        stdout, stderr = await asyncio.wait_for(
-            asyncio.gather(stdout_task, stderr_task), timeout=5
-        )
+        stdout, stderr = await asyncio.wait_for(asyncio.shield(read_task), timeout=5)
     except TimeoutError:
         await _terminate_process_group(process, wait_task)
-        stdout, stderr = await asyncio.gather(stdout_task, stderr_task)
+        stdout, stderr = await read_task
 
     duration = round(time.monotonic() - started, 3)
     stdout_bytes, stdout_total = stdout
