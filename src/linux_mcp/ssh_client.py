@@ -9,7 +9,6 @@ import logging
 import os
 import posixpath
 import shlex
-import signal
 import stat
 import time
 from contextlib import asynccontextmanager
@@ -38,6 +37,14 @@ async def open_ssh(settings: Settings) -> AsyncIterator[asyncssh.SSHClientConnec
         login_timeout=settings.ssh_connect_timeout_seconds,
     ) as connection:
         yield connection
+
+
+def build_remote_command(command: str, working_directory: str) -> str:
+    """Quote cwd and command independently before sending them to the remote shell."""
+    return (
+        f"cd -- {shlex.quote(working_directory)} && "
+        f"exec /bin/bash -c {shlex.quote(command)}"
+    )
 
 
 def _append_audit(path: Path, event: dict[str, Any]) -> bool:
@@ -124,10 +131,7 @@ async def execute_remote_command(
         )
 
     cwd = working_directory.strip() or settings.default_working_directory
-    remote_command = (
-        f"cd -- {shlex.quote(cwd)} && "
-        f"exec /bin/bash -c {shlex.quote(command)}"
-    )
+    remote_command = build_remote_command(command, cwd)
     command_hash = hashlib.sha256(command.encode("utf-8")).hexdigest()
     started = time.monotonic()
     budget: dict[str, Any] = {
