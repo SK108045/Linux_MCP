@@ -254,7 +254,7 @@ A coding model can use the tools in this sequence:
 1. get_remote_host_info — confirm it reached pawatax-prod as UID 0.
 2. ssh_list_directory("/var/www") — discover the application folders.
 3. ssh_list_directory("/var/www/my-app") and ssh_read_file(...) — inspect the project.
-4. ssh_write_file(...) — change one file, or `ssh_write_files([{path, content}, ...])` — stage and replace several files in one tool call.
+4. ssh_write_file(...) — change one file, or `ssh_write_files(files=[{"path": "/var/www/my-app/app.py", "content": "..."}, {"path": "/var/www/my-app/config.py", "content": "..."}])` — stage and replace several files in one tool call. Each item may also specify `file_mode`.
 5. ssh_exec("git status --short && ...", working_directory="/var/www/my-app") — run tests, Git, package managers and service commands.
 
 The models are not receiving a desktop or terminal UI; they are using MCP tools to perform the same kinds of remote operations a terminal coding agent performs.
@@ -263,7 +263,7 @@ The models are not receiving a desktop or terminal UI; they are using MCP tools 
 
 - Follow-up command logs: sudo journalctl -u linux-mcp -f
 - Restart after config changes: sudo systemctl restart linux-mcp
-- Update application: cd /opt/linux-mcp && sudo git pull && sudo /opt/linux-mcp/.venv/bin/pip install /opt/linux-mcp && sudo systemctl restart linux-mcp
+- Update application: `cd /opt/linux-mcp && sudo git pull --ff-only origin main && sudo /opt/linux-mcp/.venv/bin/pip install --force-reinstall --no-deps /opt/linux-mcp && sudo systemctl restart linux-mcp` (the force-reinstall refreshes the installed package after pulling source changes).
 - Revoke all registered clients: stop the service and securely remove /opt/linux-mcp/data/oauth.sqlite3, then restart. This forces all clients to register/authorize again.
 - SSH key rotation: create a new key, add its public half to root's authorized_keys, update SSH_KEY_PATH, test the connection, then remove the old public-key line.
 
