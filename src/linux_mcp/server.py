@@ -68,7 +68,7 @@ async def get_remote_host_info() -> dict[str, Any]:
         "exit_code": result.exit_status,
         "details": result.stdout,
         "stderr": result.stderr,
-        "is_root": settings.ssh_username == "root",
+        "is_root": "\\nuid=0\\n" in result.stdout,
     }
 
 
