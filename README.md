@@ -22,7 +22,7 @@ This service runs **on the Linux host it controls** and exposes a remote MCP end
 
 ## Important architecture detail
 
-If you install this MCP on `167.17.74.222`, the process already runs on that host. Calling `run_command` executes a local shell there. Your SSH private key is not needed by this application and must never be copied into this repository or its `.env` file.
+If you install this MCP directly on your target Linux server, the process already runs on that host. Calling `run_command` executes a local shell there. Your SSH private key is not needed by this application and must never be copied into this repository or its `.env` file.
 
 If you later host this MCP on a different machine, that becomes a different architecture and should use a dedicated SSH identity with limited privileges. Do not reuse an exposed private key.
 
