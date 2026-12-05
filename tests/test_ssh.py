@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import shlex
 from pathlib import Path
 
 import pytest
@@ -13,8 +14,8 @@ def test_remote_command_quotes_directory_and_script():
     command = "printf '%s' 'hello; touch /tmp/should-not-run'"
     actual = build_remote_command(command, "/var/www/site with spaces")
     assert actual == (
-        "cd -- '/var/www/site with spaces' && "
-        "exec /bin/bash -c 'printf '%s' '\"'\"'hello; touch /tmp/should-not-run'\"'\"''"
+        f"cd -- {shlex.quote('/var/www/site with spaces')} && "
+        f"exec /bin/bash -c {shlex.quote(command)}"
     )
 
 
