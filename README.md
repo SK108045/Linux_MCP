@@ -54,9 +54,6 @@ The requested target account is root. Successful root SSH authentication means c
 - A command timeout sends TERM and then KILL to the SSH process channel as best effort. Some detached/background processes can survive a client timeout.
 - AI-readable server content is untrusted. A malicious README, log or script can contain prompt injection intended to trick the model into executing unsafe commands.
 
-### Important: the SSH private key previously pasted into chat
-
-Treat that key as exposed. Do not copy it into this deployment. Generate a new dedicated key on the MCP host and remove the old key's public-key entry from root's authorized_keys once the replacement has been verified.
 
 ## Requirements
 
