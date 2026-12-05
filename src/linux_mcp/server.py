@@ -57,7 +57,7 @@ async def get_remote_host_info() -> dict[str, Any]:
             "printf 'uid='; id -u; "
             "printf 'kernel='; uname -sr; "
             "printf 'os='; . /etc/os-release 2>/dev/null; "
-            "printf '%s\\n' \"\${PRETTY_NAME:-unknown}\"; "
+            "printf '%s\\n' \"$PRETTY_NAME\"; "
             "printf 'uptime='; uptime -p; "
             "printf 'disk='; df -hP / | tail -n 1",
             check=False,
