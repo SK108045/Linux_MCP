@@ -23,6 +23,14 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setenv("OAUTH_OWNER_PASSWORD", PASSPHRASE)
     monkeypatch.setenv("OAUTH_DB_PATH", str(tmp_path / "oauth.sqlite3"))
     monkeypatch.setenv("MCP_ALLOWED_HOSTS", "linux-mcp.example.com")
+    ssh_key = tmp_path / "id_ed25519"
+    ssh_key.write_text("unit test SSH key placeholder")
+    ssh_key.chmod(0o600)
+    known_hosts = tmp_path / "known_hosts"
+    known_hosts.write_text("linux-mcp.example.com ssh-ed25519 AAAATEST")
+    monkeypatch.setenv("SSH_KEY_PATH", str(ssh_key))
+    monkeypatch.setenv("SSH_KNOWN_HOSTS_PATH", str(known_hosts))
+    monkeypatch.setenv("COMMAND_AUDIT_LOG", str(tmp_path / "audit.jsonl"))
     settings = Settings.from_env()
     settings.validate_http()
     security = server.TransportSecuritySettings(allowed_hosts=list(settings.allowed_hosts))
