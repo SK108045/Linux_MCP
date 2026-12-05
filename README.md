@@ -64,9 +64,6 @@ Recommended hostname: `linux-mcp.oraforgetech.com` (create an A record pointing 
 The deployment below uses a native systemd service, not Docker. This is intentional: the MCP must run in the host namespace to administer the host itself.
 
 ```bash
-sudo mkdir -p /opt/linux-mcp
-sudo chown root:root /opt/linux-mcp
-sudo chmod 700 /opt/linux-mcp
 sudo git clone https://github.com/SK108045/Linux_MCP.git /opt/linux-mcp
 cd /opt/linux-mcp
 sudo python3 -m venv .venv
