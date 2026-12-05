@@ -444,14 +444,62 @@ class OwnerOAuthProvider:
             raise TokenError("invalid_scope", "Cannot widen the original scope.")
         with closing(self._connect()) as db, db:
             row = db.execute(
-                "SELECT pair_id FROM oauth_tokens WHERE token_hash = ? AND kind = 'refresh'",
-                (_hash(refresh_token.token),),
+                "SELECT pair_id FROM oauth_tokens WHERE token_hash = ? AND kind = 'refresh' "
+                "AND client_id = ?",
+                (_hash(refresh_token.token), client.client_id),
             ).fetchone()
             if row is None:
                 raise TokenError("invalid_grant", "Refresh token is no longer valid.")
-            # Rotate: the old access and refresh tokens stop working.
-            db.execute("DELETE FROM oauth_tokens WHERE pair_id = ?", (row["pair_id"],))
-            return self._issue_pair(db, client_id=client.client_id, scopes=granted)
+
+            google_callback_hosts = {
+                "oauth-redirect.googleusercontent.com",
+                "oauth-redirect-sandbox.googleusercontent.com",
+                "oauth-redirect-test.googleusercontent.com",
+            }
+            is_google_connected_app = any(
+                (urlparse(str(uri)).hostname or "").lower() in google_callback_hosts
+                for uri in (client.redirect_uris or [])
+            )
+            if not is_google_connected_app:
+                # Preserve the existing rotating-token policy for ChatGPT, Claude, and others.
+                db.execute("DELETE FROM oauth_tokens WHERE pair_id = ?", (row["pair_id"],))
+                return self._issue_pair(db, client_id=client.client_id, scopes=granted)
+
+            # Google Connected Apps uses persistent linking: keep the same refresh token and
+            # extend its expiry. Replace the previous access token for this token pair.
+            pair_id = row["pair_id"]
+            now = time.time()
+            access = secrets.token_urlsafe(48)
+            db.execute(
+                "DELETE FROM oauth_tokens WHERE pair_id = ? AND kind = 'access'", (pair_id,)
+            )
+            db.execute(
+                "INSERT INTO oauth_tokens VALUES (?, 'access', ?, ?, ?, ?, ?)",
+                (
+                    _hash(access),
+                    pair_id,
+                    client.client_id,
+                    json.dumps(granted),
+                    self.resource_url,
+                    now + self.access_token_ttl,
+                ),
+            )
+            db.execute(
+                "UPDATE oauth_tokens SET scopes_json = ?, expires_at = ? "
+                "WHERE token_hash = ? AND kind = 'refresh'",
+                (
+                    json.dumps(granted),
+                    now + self.refresh_token_ttl,
+                    _hash(refresh_token.token),
+                ),
+            )
+            return OAuthToken(
+                access_token=access,
+                token_type="Bearer",
+                expires_in=self.access_token_ttl,
+                scope=" ".join(granted) or None,
+                refresh_token=refresh_token.token,
+            )
 
     async def load_access_token(self, token: str) -> AccessToken | None:
         with closing(self._connect()) as db:
@@ -486,6 +534,23 @@ def register_owner_routes(server: Any, provider: OwnerOAuthProvider) -> None:
     @server.custom_route("/oauth/login", methods=["GET", "POST"])
     async def oauth_login(request: Request) -> Response:
         return await provider.login_page(request)
+
+    @server.custom_route("/register", methods=["GET"])
+    async def registration_help(request: Request) -> Response:
+        """Explain that OAuth Dynamic Client Registration is a POST endpoint."""
+        return Response(
+            json.dumps(
+                {
+                    "endpoint": "/register",
+                    "method": "POST",
+                    "content_type": "application/json",
+                    "description": "OAuth 2.0 Dynamic Client Registration (RFC 7591).",
+                    "required_fields": ["client_name", "redirect_uris"],
+                    "note": "Opening this URL in a browser sends GET. OAuth clients register by POSTing JSON here.",
+                }
+            ),
+            media_type="application/json",
+        )
 
     @server.custom_route("/health", methods=["GET"])
     async def health(request: Request) -> Response:

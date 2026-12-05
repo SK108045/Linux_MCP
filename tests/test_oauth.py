@@ -23,6 +23,11 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setenv("OAUTH_OWNER_PASSWORD", PASSPHRASE)
     monkeypatch.setenv("OAUTH_DB_PATH", str(tmp_path / "oauth.sqlite3"))
     monkeypatch.setenv("MCP_ALLOWED_HOSTS", "linux-mcp.example.com")
+    monkeypatch.setenv(
+        "OAUTH_ALLOWED_REDIRECT_HOSTS",
+        "chatgpt.com,oauth-redirect.googleusercontent.com,"
+        "oauth-redirect-sandbox.googleusercontent.com,oauth-redirect-test.googleusercontent.com",
+    )
     ssh_key = tmp_path / "id_ed25519"
     ssh_key.write_text("unit test SSH key placeholder")
     ssh_key.chmod(0o600)
@@ -60,13 +65,13 @@ def _pkce():
     return verifier, challenge
 
 
-def _start_login(client, info, challenge, resource=f"{PUBLIC}/mcp"):
+def _start_login(client, info, challenge, resource=f"{PUBLIC}/mcp", redirect=REDIRECT):
     response = client.get(
         "/authorize",
         params={
             "response_type": "code",
             "client_id": info["client_id"],
-            "redirect_uri": REDIRECT,
+            "redirect_uri": redirect,
             "code_challenge": challenge,
             "code_challenge_method": "S256",
             "state": "state-xyz",
@@ -79,10 +84,10 @@ def _start_login(client, info, challenge, resource=f"{PUBLIC}/mcp"):
     return parse_qs(location.query)["request_id"][0]
 
 
-def _full_login(client):
-    info = _register(client).json()
+def _full_login(client, redirect=REDIRECT):
+    info = _register(client, redirect=redirect).json()
     verifier, challenge = _pkce()
-    request_id = _start_login(client, info, challenge)
+    request_id = _start_login(client, info, challenge, redirect=redirect)
     approve = client.post(
         "/oauth/login",
         content=f"request_id={request_id}&password={PASSPHRASE.replace(' ', '+')}",
@@ -94,13 +99,13 @@ def _full_login(client):
     return info, verifier, query["code"][0]
 
 
-def _exchange(client, info, verifier, code):
+def _exchange(client, info, verifier, code, redirect=REDIRECT):
     return client.post(
         "/token",
         data={
             "grant_type": "authorization_code",
             "code": code,
-            "redirect_uri": REDIRECT,
+            "redirect_uri": redirect,
             "client_id": info["client_id"],
             "client_secret": info["client_secret"],
             "code_verifier": verifier,
@@ -126,6 +131,24 @@ def test_discovery_documents_are_published(client):
 
 def test_health_needs_no_login(client):
     assert client.get("/health").json()["status"] == "ok"
+
+
+def test_register_get_explains_post_method(client):
+    response = client.get("/register")
+    assert response.status_code == 200
+    info = response.json()
+    assert info["method"] == "POST"
+    assert info["content_type"] == "application/json"
+
+
+def test_google_connected_apps_redirect_hosts_can_register(client):
+    for host, path in (
+        ("oauth-redirect.googleusercontent.com", "/r/linux-mcp-check"),
+        ("oauth-redirect-sandbox.googleusercontent.com", "/r/linux-mcp-check"),
+        ("oauth-redirect-test.googleusercontent.com", "/a/linux-mcp-check"),
+    ):
+        response = _register(client, name="Gemini Connected Apps", redirect=f"https://{host}{path}")
+        assert response.status_code == 201, response.text
 
 
 def test_full_login_gives_a_working_token_and_code_is_single_use(client):
@@ -243,6 +266,7 @@ def test_refresh_rotates_tokens_and_revoke_works(client):
     assert refreshed.status_code == 200
     new_tokens = refreshed.json()
     assert new_tokens["access_token"] != tokens["access_token"]
+    assert new_tokens["refresh_token"] != tokens["refresh_token"]
 
     old = client.post(
         "/mcp", json={}, headers={"authorization": f"Bearer {tokens['access_token']}"}
@@ -262,6 +286,28 @@ def test_refresh_rotates_tokens_and_revoke_works(client):
         "/mcp", json={}, headers={"authorization": f"Bearer {new_tokens['access_token']}"}
     )
     assert after.status_code == 401
+
+
+def test_google_refresh_token_is_persistent(client):
+    google_redirect = "https://oauth-redirect.googleusercontent.com/r/linux-mcp-test"
+    info, verifier, code = _full_login(client, redirect=google_redirect)
+    tokens = _exchange(client, info, verifier, code, redirect=google_redirect).json()
+
+    for _ in range(2):
+        refreshed = client.post(
+            "/token",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": tokens["refresh_token"],
+                "client_id": info["client_id"],
+                "client_secret": info["client_secret"],
+            },
+        )
+        assert refreshed.status_code == 200
+        latest = refreshed.json()
+        assert latest["refresh_token"] == tokens["refresh_token"]
+        assert latest["access_token"] != tokens["access_token"]
+        tokens = latest
 
 
 def test_tokens_are_stored_hashed(client, tmp_path):

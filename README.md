@@ -175,7 +175,7 @@ Set these values (use the exact DNS hostname you pointed at the server):
     MCP_ALLOWED_HOSTS=linux-mcp.oraforgetech.com
     OAUTH_OWNER_PASSWORD=<paste a newly generated unique passphrase>
     OAUTH_DB_PATH=/opt/linux-mcp/data/oauth.sqlite3
-    OAUTH_ALLOWED_REDIRECT_HOSTS=chatgpt.com,chat.openai.com,platform.openai.com,claude.ai,localhost,127.0.0.1,gemini.google.com,aistudio.google.com
+    OAUTH_ALLOWED_REDIRECT_HOSTS=chatgpt.com,chat.openai.com,platform.openai.com,claude.ai,claude.com,anthropic.com,console.anthropic.com,localhost,127.0.0.1,gemini.google.com,aistudio.google.com,oauth-redirect.googleusercontent.com,oauth-redirect-sandbox.googleusercontent.com,oauth-redirect-test.googleusercontent.com
 
     SSH_HOST=127.0.0.1
     SSH_PORT=22

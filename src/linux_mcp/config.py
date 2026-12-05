@@ -75,8 +75,11 @@ class Settings:
                 item.strip().lower()
                 for item in os.getenv(
                     "OAUTH_ALLOWED_REDIRECT_HOSTS",
-                    "chatgpt.com,chat.openai.com,platform.openai.com,claude.ai,"
-                    "localhost,127.0.0.1,gemini.google.com,aistudio.google.com",
+                    "chatgpt.com,chat.openai.com,platform.openai.com,claude.ai,claude.com,"
+                    "anthropic.com,console.anthropic.com,localhost,127.0.0.1,"
+                    "gemini.google.com,aistudio.google.com,oauth-redirect.googleusercontent.com,"
+                    "oauth-redirect-sandbox.googleusercontent.com,"
+                    "oauth-redirect-test.googleusercontent.com",
                 ).split(",")
                 if item.strip()
             ),
