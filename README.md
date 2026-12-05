@@ -263,7 +263,7 @@ The models are not receiving a desktop or terminal UI; they are using MCP tools 
 
 - Follow-up command logs: sudo journalctl -u linux-mcp -f
 - Restart after config changes: sudo systemctl restart linux-mcp
-- Update application: `cd /opt/linux-mcp && sudo git pull --ff-only origin main && sudo /opt/linux-mcp/.venv/bin/pip install --force-reinstall --no-deps /opt/linux-mcp && sudo systemctl restart linux-mcp` (the force-reinstall refreshes the installed package after pulling source changes).
+- Update application: `sudo -u linux-mcp git -C /opt/linux-mcp pull --ff-only origin main && sudo /opt/linux-mcp/.venv/bin/pip install --force-reinstall --no-deps /opt/linux-mcp && sudo systemctl restart linux-mcp` (run Git as the checkout owner, then force-reinstall the package so the service imports the pulled source).
 - Revoke all registered clients: stop the service and securely remove /opt/linux-mcp/data/oauth.sqlite3, then restart. This forces all clients to register/authorize again.
 - SSH key rotation: create a new key, add its public half to root's authorized_keys, update SSH_KEY_PATH, test the connection, then remove the old public-key line.
 
