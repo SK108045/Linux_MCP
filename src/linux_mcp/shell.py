@@ -36,20 +36,46 @@ def _append_audit(path: Path, event: dict[str, Any]) -> bool:
         return False
 
 
-def _decode_bounded(
-    stdout: bytes, stderr: bytes, max_output_bytes: int
-) -> tuple[str, str, bool]:
-    combined_size = len(stdout) + len(stderr)
-    remaining = max_output_bytes
-    stdout_part = stdout[:remaining]
-    remaining -= len(stdout_part)
-    stderr_part = stderr[:remaining]
-    truncated = combined_size > max_output_bytes
-    return (
-        stdout_part.decode("utf-8", errors="replace"),
-        stderr_part.decode("utf-8", errors="replace"),
-        truncated,
-    )
+async def _capture_stream(
+    stream: asyncio.StreamReader,
+    budget: dict[str, Any],
+    budget_lock: asyncio.Lock,
+) -> tuple[bytes, int]:
+    """Drain a subprocess pipe while retaining no more than the shared output budget."""
+    retained: list[bytes] = []
+    total_bytes = 0
+
+    while chunk := await stream.read(65536):
+        total_bytes += len(chunk)
+        async with budget_lock:
+            keep = min(len(chunk), budget["remaining"])
+            budget["remaining"] -= keep
+            if keep < len(chunk):
+                budget["truncated"] = True
+        if keep:
+            retained.append(chunk[:keep])
+
+    return b"".join(retained), total_bytes
+
+
+async def _terminate_process_group(
+    process: asyncio.subprocess.Process,
+    wait_task: asyncio.Task[int],
+) -> None:
+    """Terminate the shell and descendants, escalating if SIGTERM is ignored."""
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+
+    try:
+        await asyncio.wait_for(asyncio.shield(wait_task), timeout=5)
+    except TimeoutError:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        await wait_task
 
 
 async def execute_command(
@@ -67,6 +93,7 @@ async def execute_command(
 
     This is intentionally unrestricted command execution, not a sandbox. Access is
     controlled by the remote OAuth layer and by the account running this service.
+    Output is bounded while it is captured, to avoid buffering arbitrarily large output.
     """
     if not isinstance(command, str) or not command.strip():
         raise ValueError("command must be a non-empty string.")
@@ -76,6 +103,8 @@ async def execute_command(
         raise ValueError(
             f"timeout_seconds must be between 1 and {max_timeout_seconds}."
         )
+    if max_output_bytes < 1:
+        raise ValueError("MAX_OUTPUT_BYTES must be at least 1.")
 
     requested_cwd = working_directory.strip() or os.getcwd()
     cwd = Path(requested_cwd).expanduser().resolve(strict=True)
@@ -93,49 +122,44 @@ async def execute_command(
         stderr=asyncio.subprocess.PIPE,
         start_new_session=True,
     )
-    communicate_task = asyncio.create_task(process.communicate())
+    assert process.stdout is not None
+    assert process.stderr is not None
+
+    budget: dict[str, Any] = {"remaining": max_output_bytes, "truncated": False}
+    budget_lock = asyncio.Lock()
+    stdout_task = asyncio.create_task(_capture_stream(process.stdout, budget, budget_lock))
+    stderr_task = asyncio.create_task(_capture_stream(process.stderr, budget, budget_lock))
+    wait_task = asyncio.create_task(process.wait())
     timed_out = False
 
     try:
-        stdout, stderr = await asyncio.wait_for(
-            asyncio.shield(communicate_task), timeout=timeout_seconds
-        )
+        await asyncio.wait_for(asyncio.shield(wait_task), timeout=timeout_seconds)
     except TimeoutError:
         timed_out = True
-        try:
-            os.killpg(process.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-        try:
-            stdout, stderr = await asyncio.wait_for(
-                asyncio.shield(communicate_task), timeout=5
-            )
-        except TimeoutError:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            stdout, stderr = await communicate_task
+        await _terminate_process_group(process, wait_task)
     except asyncio.CancelledError:
         # A disconnected MCP client must not leave a root shell running.
-        try:
-            os.killpg(process.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-        try:
-            await asyncio.wait_for(asyncio.shield(communicate_task), timeout=5)
-        except TimeoutError:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            await communicate_task
+        await _terminate_process_group(process, wait_task)
+        await asyncio.gather(stdout_task, stderr_task, return_exceptions=True)
         raise
 
+    # A background child can inherit the pipes even after Bash exits. Give it a
+    # short grace period, then stop remaining descendants so the MCP call can return.
+    try:
+        stdout, stderr = await asyncio.wait_for(
+            asyncio.gather(stdout_task, stderr_task), timeout=5
+        )
+    except TimeoutError:
+        await _terminate_process_group(process, wait_task)
+        stdout, stderr = await asyncio.gather(stdout_task, stderr_task)
+
     duration = round(time.monotonic() - started, 3)
-    stdout_text, stderr_text, truncated = _decode_bounded(
-        stdout, stderr, max_output_bytes
-    )
+    stdout_bytes, stdout_total = stdout
+    stderr_bytes, stderr_total = stderr
+    stdout_text = stdout_bytes.decode("utf-8", errors="replace")
+    stderr_text = stderr_bytes.decode("utf-8", errors="replace")
+    output_truncated = bool(budget["truncated"])
+
     event = {
         "timestamp": datetime.now(UTC).isoformat(),
         "os_user": os.getenv("USER", str(os.getuid())),
@@ -144,9 +168,9 @@ async def execute_command(
         "exit_code": process.returncode,
         "timed_out": timed_out,
         "duration_seconds": duration,
-        "stdout_bytes": len(stdout),
-        "stderr_bytes": len(stderr),
-        "output_truncated": truncated,
+        "stdout_bytes": stdout_total,
+        "stderr_bytes": stderr_total,
+        "output_truncated": output_truncated,
     }
     audit_logged = _append_audit(audit_path, event)
 
@@ -156,7 +180,7 @@ async def execute_command(
         "stderr": stderr_text,
         "timed_out": timed_out,
         "duration_seconds": duration,
-        "output_truncated": truncated,
+        "output_truncated": output_truncated,
         "audit_logged": audit_logged,
         "command_sha256": command_hash,
     }
