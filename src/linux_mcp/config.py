@@ -107,7 +107,7 @@ class Settings:
             ),
             max_command_length=_int_env("MAX_COMMAND_LENGTH", 32768),
             max_output_bytes=_int_env("MAX_OUTPUT_BYTES", 65536),
-            max_file_bytes=_int_env("MAX_FILE_BYTES", 1048576),
+            max_file_bytes=_int_env("MAX_FILE_BYTES", 2 * 1024 * 1024),
             command_audit_log=Path(
                 os.getenv(
                     "COMMAND_AUDIT_LOG", "/opt/linux-mcp/data/command_audit.jsonl"

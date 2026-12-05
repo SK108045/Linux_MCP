@@ -23,6 +23,9 @@ from .config import Settings
 
 logger = logging.getLogger(__name__)
 
+MAX_BATCH_FILES = 50
+MAX_BATCH_TOTAL_BYTES = 20 * 1024 * 1024
+
 
 @asynccontextmanager
 async def open_ssh(settings: Settings) -> AsyncIterator[asyncssh.SSHClientConnection]:
@@ -285,8 +288,8 @@ def _prepare_file_batch(
     """Validate a bounded batch of UTF-8 file replacements before opening SSH."""
     if not isinstance(files, list) or not files:
         raise ValueError("files must be a non-empty list.")
-    if len(files) > 20:
-        raise ValueError("A batch can contain at most 20 files.")
+    if len(files) > MAX_BATCH_FILES:
+        raise ValueError(f"A batch can contain at most {MAX_BATCH_FILES} files.")
 
     prepared: list[dict[str, Any]] = []
     seen_paths: set[str] = set()
@@ -325,8 +328,8 @@ def _prepare_file_batch(
                 f"{path} exceeds MAX_FILE_BYTES ({settings.max_file_bytes})."
             )
         total_bytes += len(data)
-        if total_bytes > 5 * 1024 * 1024:
-            raise ValueError("A batch cannot exceed 5 MiB in total.")
+        if total_bytes > MAX_BATCH_TOTAL_BYTES:
+            raise ValueError("A batch cannot exceed 20 MiB in total.")
 
         temporary_path = f"{path}.linux-mcp-{os.urandom(8).hex()}.tmp"
         prepared.append(

@@ -42,6 +42,7 @@ def make_settings(tmp_path: Path, monkeypatch) -> Settings:
     key.write_text("fake key content")
     key.chmod(0o600)
     known_hosts.write_text("127.0.0.1 ssh-ed25519 AAAATEST")
+    monkeypatch.delenv("MAX_FILE_BYTES", raising=False)
     monkeypatch.setenv("MCP_PUBLIC_URL", "https://linux-mcp.example.com")
     monkeypatch.setenv("MCP_ALLOWED_HOSTS", "linux-mcp.example.com")
     monkeypatch.setenv("OAUTH_OWNER_PASSWORD", "this-is-a-long-owner-passphrase")
@@ -106,21 +107,68 @@ def test_prepare_file_batch_rejects_duplicate_normalized_paths(tmp_path, monkeyp
         )
 
 
-def test_prepare_file_batch_rejects_more_than_twenty_files(tmp_path, monkeypatch):
+def test_prepare_file_batch_accepts_fifty_files(tmp_path, monkeypatch):
     settings = make_settings(tmp_path, monkeypatch)
-    files = [{"path": f"/srv/app/file-{index}.txt", "content": "x"} for index in range(21)]
-    with pytest.raises(ValueError, match="at most 20 files"):
+    files = [
+        {"path": f"/srv/app/file-{index}.txt", "content": "x"}
+        for index in range(50)
+    ]
+    assert len(_prepare_file_batch(files, settings)) == 50
+
+
+def test_prepare_file_batch_rejects_more_than_fifty_files(tmp_path, monkeypatch):
+    settings = make_settings(tmp_path, monkeypatch)
+    files = [
+        {"path": f"/srv/app/file-{index}.txt", "content": "x"}
+        for index in range(51)
+    ]
+    with pytest.raises(ValueError, match="at most 50 files"):
         _prepare_file_batch(files, settings)
 
 
-def test_prepare_file_batch_rejects_total_size_over_five_mib(tmp_path, monkeypatch):
+def test_default_file_limit_is_two_mib(tmp_path, monkeypatch):
     settings = make_settings(tmp_path, monkeypatch)
-    # Each entry remains under MAX_FILE_BYTES; the aggregate exceeds the batch cap.
-    monkeypatch.setenv("MAX_FILE_BYTES", str(1024 * 1024))
-    settings = Settings.from_env()
+    assert settings.max_file_bytes == 2 * 1024 * 1024
+
+
+def test_prepare_file_batch_accepts_two_mib_file(tmp_path, monkeypatch):
+    settings = make_settings(tmp_path, monkeypatch)
+    content = "x" * (2 * 1024 * 1024)
+    prepared = _prepare_file_batch(
+        [{"path": "/srv/app/large.txt", "content": content}],
+        settings,
+    )
+    assert len(prepared[0]["content"]) == 2 * 1024 * 1024
+
+
+def test_prepare_file_batch_rejects_file_over_two_mib(tmp_path, monkeypatch):
+    settings = make_settings(tmp_path, monkeypatch)
+    content = "x" * (2 * 1024 * 1024 + 1)
+    with pytest.raises(ValueError, match="MAX_FILE_BYTES"):
+        _prepare_file_batch(
+            [{"path": "/srv/app/too-large.txt", "content": content}],
+            settings,
+        )
+
+
+def test_prepare_file_batch_accepts_exactly_twenty_mib(tmp_path, monkeypatch):
+    settings = make_settings(tmp_path, monkeypatch)
+    content = "x" * (2 * 1024 * 1024)
     files = [
-        {"path": f"/srv/app/file-{index}.txt", "content": "x" * (1024 * 1024)}
-        for index in range(6)
+        {"path": f"/srv/app/file-{index}.txt", "content": content}
+        for index in range(10)
     ]
-    with pytest.raises(ValueError, match="5 MiB"):
+    prepared = _prepare_file_batch(files, settings)
+    assert sum(len(item["content"]) for item in prepared) == 20 * 1024 * 1024
+
+
+def test_prepare_file_batch_rejects_total_size_over_twenty_mib(tmp_path, monkeypatch):
+    settings = make_settings(tmp_path, monkeypatch)
+    content = "x" * (2 * 1024 * 1024)
+    files = [
+        {"path": f"/srv/app/file-{index}.txt", "content": content}
+        for index in range(10)
+    ]
+    files.append({"path": "/srv/app/extra.txt", "content": "x"})
+    with pytest.raises(ValueError, match="20 MiB"):
         _prepare_file_batch(files, settings)

@@ -11,7 +11,7 @@ The AI clients connect to this service over MCP + OAuth. The MCP service then ma
 | ssh_exec | Run arbitrary Bash commands on the remote server |
 | ssh_read_file | Read remote source/configuration files over SFTP |
 | ssh_write_file | Create or atomically replace remote text files over SFTP |
-| ssh_write_files | Stage and replace up to 20 remote text files in one tool call |
+| ssh_write_files | Stage and replace up to 50 remote text files in one tool call |
 | ssh_list_directory | Browse remote directories, including hidden files |
 | ssh_get_file_info | Inspect file type, size, owner IDs and permissions |
 | get_remote_host_info | Verify the remote hostname, OS, SSH user and UID |
@@ -48,8 +48,9 @@ The requested target account is root. Successful root SSH authentication means c
 - Keep port 5000 bound to 127.0.0.1; expose the service only through HTTPS.
 - The OAuth approval flow is one-owner. Anyone who knows the owner passphrase can authorize a client. All authorized clients receive equivalent SSH root access.
 - The command audit log records a SHA-256 command hash and metadata, not command text or output.
-- Output and file operations are bounded: 1 MiB per text file, 20 files and 5 MiB per batch. These limits do not restrict what commands the remote root account can execute.
+- Output and file operations are bounded: 2 MiB per text file, 50 files and 20 MiB per batch. These limits do not restrict what commands the remote root account can execute.
 - `ssh_write_files` stages all files before replacement and uses atomic rename per file. A multi-file batch is not a transaction; a failure during the replacement phase can leave earlier files committed.
+- Existing deployments must also change `MAX_FILE_BYTES` in `/opt/linux-mcp/.env` to `2097152`; an explicit old environment value overrides the new code default.
 - A command timeout sends TERM and then KILL to the SSH process channel as best effort. Some detached/background processes can survive a client timeout.
 - AI-readable server content is untrusted. A malicious README, log or script can contain prompt injection intended to trick the model into executing unsafe commands.
 
@@ -188,7 +189,7 @@ Set these values (use the exact DNS hostname you pointed at the server):
     COMMAND_MAX_TIMEOUT_SECONDS=1800
     MAX_COMMAND_LENGTH=32768
     MAX_OUTPUT_BYTES=65536
-    MAX_FILE_BYTES=1048576
+    MAX_FILE_BYTES=2097152
     COMMAND_AUDIT_LOG=/opt/linux-mcp/data/command_audit.jsonl
 
 Set ownership so only root can edit the environment and the service can read it:
