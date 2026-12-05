@@ -1,230 +1,276 @@
-# Linux MCP
+# Oraforge Linux SSH MCP
 
-Remote Linux administration over the Model Context Protocol (MCP).
+A remote SSH coding-agent bridge for ChatGPT, Claude and Gemini.
 
-This service runs **on the Linux host it controls** and exposes a remote MCP endpoint over Streamable HTTP. It does not SSH back into the same machine and does not need an SSH private key. The `run_command` tool executes Bash commands as the operating-system account running the service.
+The AI clients connect to this service over MCP + OAuth. The MCP service then makes a real SSH connection to the configured Ubuntu/Linux target using a private key stored on the MCP host. It does not execute the shell locally.
 
-> **Root means root.** When the systemd unit runs as `root`, every connected and authorized AI client can execute unrestricted root commands: read/write files, install packages, inspect processes, restart services, change firewall rules, and modify or delete the operating system. Connect only clients and accounts you trust.
+## What your coding models can do
 
-## Features
+| Tool | What it does |
+| --- | --- |
+| ssh_exec | Run arbitrary Bash commands on the remote server |
+| ssh_read_file | Read remote source/configuration files over SFTP |
+| ssh_write_file | Create or atomically replace remote text files over SFTP |
+| ssh_list_directory | Browse remote directories, including hidden files |
+| ssh_get_file_info | Inspect file type, size, owner IDs and permissions |
+| get_remote_host_info | Verify the remote hostname, OS, SSH user and UID |
 
-- Full Bash command execution with stdout, stderr, exit code and elapsed time
-- Configurable working directory and per-command timeout
-- Process-group termination when a command times out
-- Bounded command length and returned output size
-- Host overview (OS, kernel, hostname, uptime, current service user, root status and disk space)
-- Remote MCP over Streamable HTTP at `/mcp`
-- OAuth 2.1 authorization with PKCE and Dynamic Client Registration (DCR)
-- Owner-passphrase approval page; no static API key is required
-- Access/refresh tokens stored as SHA-256 hashes in SQLite; refresh-token rotation and revocation
-- Audit log records timestamp, OS user, working directory, exit code, duration and command hash — **not the command text or output**
-- Local MCP stdio mode for development
+This gives a coding-capable model the primitives to inspect a repository, read and edit code, run tests, use Git, install dependencies, inspect logs and restart services. The model/agent is the coding brain; this MCP supplies the remote SSH and file-operation tools.
 
-## Important architecture detail
+## Architecture
 
-If you install this MCP directly on your target Linux server, the process already runs on that host. Calling `run_command` executes a local shell there. Your SSH private key is not needed by this application and must never be copied into this repository or its `.env` file.
+    ChatGPT / Claude / Gemini
+              |
+              | HTTPS + MCP Streamable HTTP + OAuth
+              v
+    linux-mcp.oraforgetech.com/mcp
+              |
+              | AsyncSSH (Ed25519 private key + verified host key)
+              v
+    SSH target: root@127.0.0.1:22
+              |
+              +-- Bash command execution
+              +-- SFTP read / write / directory listing
+              +-- Git / tests / packages / services
 
-If you later host this MCP on a different machine, that becomes a different architecture and should use a dedicated SSH identity with limited privileges. Do not reuse an exposed private key.
+If the MCP service is deployed on the same Ubuntu server it manages, SSH_HOST=127.0.0.1 deliberately makes it SSH into that machine over loopback. If you later move the MCP gateway to a separate host, set SSH_HOST to the target server's DNS name or IP and install the gateway's public key in the target account's authorized_keys.
+
+The requested target account is root. Successful root SSH authentication means connected models can administer the operating system. Only connect AI accounts you control and trust.
+
+## Security — read before deployment
+
+- Do not commit an SSH private key, real .env, OAuth tokens or passwords.
+- The private identity is stored outside the repository at /etc/linux-mcp/ssh/id_ed25519.
+- Its matching public key is installed in the target root account's authorized_keys.
+- SSH host-key verification is enabled and uses /etc/linux-mcp/ssh/known_hosts. The service will not silently trust an unknown host.
+- The systemd process runs as a dedicated unprivileged local user named linux-mcp. It gets remote root access only through the dedicated SSH key.
+- Keep port 5000 bound to 127.0.0.1; expose the service only through HTTPS.
+- The OAuth approval flow is one-owner. Anyone who knows the owner passphrase can authorize a client. All authorized clients receive equivalent SSH root access.
+- The command audit log records a SHA-256 command hash and metadata, not command text or output.
+- Output and file read/write sizes are bounded. These limits do not restrict what commands the remote root account can execute.
+- A command timeout sends TERM and then KILL to the SSH process channel as best effort. Some detached/background processes can survive a client timeout.
+- AI-readable server content is untrusted. A malicious README, log or script can contain prompt injection intended to trick the model into executing unsafe commands.
+
+### Important: the SSH private key previously pasted into chat
+
+Treat that key as exposed. Do not copy it into this deployment. Generate a new dedicated key on the MCP host and remove the old key's public-key entry from root's authorized_keys once the replacement has been verified.
 
 ## Requirements
 
-- Ubuntu or another Linux distribution with Bash
+- Ubuntu or another Linux server with OpenSSH server enabled
 - Python 3.11+
-- A public DNS hostname pointing to the server
-- HTTPS reverse proxy (Nginx + Certbot is documented below)
+- DNS hostname pointing to the MCP host
+- Nginx + Certbot for HTTPS
 - A persistent writable directory for OAuth state and audit logs
 
-## Local setup
+## Deploy on the Ubuntu server
 
-```bash
-git clone https://github.com/SK108045/Linux_MCP.git
-cd Linux_MCP
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-pip install -e ".[dev]"
-cp .env.example .env
-chmod 600 .env
-```
+The examples use linux-mcp.oraforgetech.com and a gateway installed on the same machine as the SSH target. Replace the hostname with the actual DNS name you use.
 
-Edit `.env`. Generate a dedicated OAuth owner passphrase:
+### 1. Point DNS to the server
 
-```bash
-openssl rand -base64 32
-```
+Create an A record:
 
-Set the public URL and allowed host to the DNS name you configure. Do not use the bare IP address for OAuth.
+| Type | Name | Value |
+| --- | --- | --- |
+| A | linux-mcp | Public IP of the Ubuntu server |
 
-## Deploy on your server
+Wait until linux-mcp.oraforgetech.com resolves to the server.
 
-Recommended hostname: `linux-mcp.tech.com` (create an A record pointing to your server's public IP). You can use another domain, but `MCP_PUBLIC_URL`, `MCP_ALLOWED_HOSTS`, Nginx and the OAuth redirect allowlist must agree.
+### 2. Install system packages and create the service user
 
-### 1. Install the application
+    sudo apt update
+    sudo apt install -y git python3-venv openssh-client openssh-server nginx certbot python3-certbot-nginx
+    sudo useradd --system --home-dir /opt/linux-mcp --shell /usr/sbin/nologin linux-mcp
 
-The deployment below uses a native systemd service, not Docker. This is intentional: the MCP must run in the host namespace to administer the host itself.
+If the service user already exists, do not create it again.
 
-```bash
-sudo git clone https://github.com/SK108045/Linux_MCP.git /opt/linux-mcp
-cd /opt/linux-mcp
-sudo python3 -m venv .venv
-sudo .venv/bin/python -m pip install --upgrade pip
-sudo .venv/bin/pip install .
-```
+### 3. Clone and install the MCP
 
-Copy and protect the environment file:
+    sudo git clone https://github.com/SK108045/Linux_MCP.git /opt/linux-mcp
+    sudo chown -R root:root /opt/linux-mcp
+    sudo python3 -m venv /opt/linux-mcp/.venv
+    sudo /opt/linux-mcp/.venv/bin/python -m pip install --upgrade pip
+    sudo /opt/linux-mcp/.venv/bin/pip install /opt/linux-mcp
+    sudo install -d -o linux-mcp -g linux-mcp -m 0700 /opt/linux-mcp/data
 
-```bash
-sudo cp .env.example .env
-sudo chmod 600 .env
-sudo nano .env
-```
+### 4. Generate the dedicated SSH key on the MCP host
 
-Set at least:
+This creates a new identity for the MCP service. The private half stays on the server and never enters GitHub.
 
-```env
-MCP_TRANSPORT=streamable-http
-MCP_HOST=127.0.0.1
-MCP_PORT=5000
-MCP_PUBLIC_URL=https://linux-mcp.tech.com
-MCP_ALLOWED_HOSTS=linux-mcp.tech.com
-OAUTH_OWNER_PASSWORD=<output from openssl rand -base64 32>
-OAUTH_ALLOWED_REDIRECT_HOSTS=chatgpt.com,chat.openai.com,platform.openai.com,claude.ai,localhost,127.0.0.1,gemini.google.com,aistudio.google.com
-OAUTH_DB_PATH=/opt/linux-mcp/data/oauth.sqlite3
-COMMAND_AUDIT_LOG=/opt/linux-mcp/data/command_audit.jsonl
-```
+    sudo install -d -o linux-mcp -g linux-mcp -m 0700 /etc/linux-mcp/ssh
+    sudo -u linux-mcp ssh-keygen -t ed25519 -N '' \
+      -f /etc/linux-mcp/ssh/id_ed25519 \
+      -C linux-mcp-root-access
+    sudo chmod 0600 /etc/linux-mcp/ssh/id_ed25519
+    sudo chmod 0644 /etc/linux-mcp/ssh/id_ed25519.pub
 
-The owner passphrase is separate from Linux, SSH and GitHub credentials. Never commit `.env`.
+Authorize only the new public key for root SSH:
 
-### 2. Install systemd service
+    sudo install -d -o root -g root -m 0700 /root/.ssh
+    sudo touch /root/.ssh/authorized_keys
+    sudo chmod 0600 /root/.ssh/authorized_keys
+    sudo sh -c 'cat /etc/linux-mcp/ssh/id_ed25519.pub >> /root/.ssh/authorized_keys'
 
-```bash
-sudo cp deploy/linux-mcp.service /etc/systemd/system/linux-mcp.service
-sudo systemctl daemon-reload
-sudo systemctl enable --now linux-mcp
-sudo systemctl status linux-mcp
-sudo journalctl -u linux-mcp -f
-```
+Do not replace the existing authorized_keys file; this command appends the MCP public key and preserves other keys.
 
-The included unit runs as root so the shell tool has root permissions. The service binds to `127.0.0.1:5000`; it is not directly exposed to the internet.
+For a separate MCP gateway host, copy only id_ed25519.pub to the target server and append it to the target root account's authorized_keys. Keep the private key on the gateway.
 
-### 3. Configure Nginx and TLS
+### 5. Pin and verify the SSH server host key
 
-```bash
-sudo cp deploy/nginx-linux-mcp.conf /etc/nginx/sites-available/linux-mcp
-sudo ln -s /etc/nginx/sites-available/linux-mcp /etc/nginx/sites-enabled/linux-mcp
-sudo nginx -t
-sudo systemctl reload nginx
-sudo certbot --nginx -d linux-mcp.tech.com
-```
+For a gateway connecting to itself over loopback:
 
-Allow inbound ports 80 and 443. Do **not** open port 5000 publicly. Nginx forwards HTTPS requests to the local application port and preserves streaming responses.
+    sudo -u linux-mcp ssh-keyscan -H -t ed25519 127.0.0.1 \
+      | sudo tee /etc/linux-mcp/ssh/known_hosts >/dev/null
+    sudo chown linux-mcp:linux-mcp /etc/linux-mcp/ssh/known_hosts
+    sudo chmod 0600 /etc/linux-mcp/ssh/known_hosts
 
-Check:
+Compare the host fingerprint from sshd with the pinned known-hosts entry:
 
-```bash
-curl -fsS https://linux-mcp.tech.com/health
-curl -fsS https://linux-mcp.tech.com/.well-known/oauth-authorization-server
-```
+    sudo ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+    sudo ssh-keygen -lf /etc/linux-mcp/ssh/known_hosts
 
-Expected health response:
+The SHA256 fingerprints must match. Do not continue if they differ. For a remote gateway, obtain the fingerprint from the target server's trusted console or administrator and compare it before trusting the ssh-keyscan result.
 
-```json
-{"status":"ok","service":"ora-forge-linux-mcp"}
-```
+Test that the service account can SSH as root:
 
-MCP endpoint:
+    sudo -u linux-mcp ssh \
+      -i /etc/linux-mcp/ssh/id_ed25519 \
+      -o IdentitiesOnly=yes \
+      -o BatchMode=yes \
+      -o UserKnownHostsFile=/etc/linux-mcp/ssh/known_hosts \
+      root@127.0.0.1 'whoami && id -u'
 
-`https://linux-mcp.tech.com/mcp`
+Expected output:
 
-## Connect AI clients
+    root
+    0
 
-All clients connect to the same remote MCP endpoint and receive the same two tools. Each client completes OAuth independently. Approving a client grants it the ability to run unrestricted commands with the service's Linux permissions.
+If it fails, check SSH server policy without weakening it blindly:
+
+    sudo sshd -T | grep -E 'permitrootlogin|pubkeyauthentication'
+    sudo journalctl -u ssh -n 100 --no-pager
+
+Root public-key login must be allowed by the server's SSH policy. Do not enable root password login to make this MCP work.
+
+### 6. Configure .env
+
+    sudo cp /opt/linux-mcp/.env.example /opt/linux-mcp/.env
+    sudo nano /opt/linux-mcp/.env
+
+Generate an OAuth approval passphrase:
+
+    openssl rand -base64 32
+
+Set these values (use the exact DNS hostname you pointed at the server):
+
+    MCP_TRANSPORT=streamable-http
+    MCP_HOST=127.0.0.1
+    MCP_PORT=5000
+    MCP_PUBLIC_URL=https://linux-mcp.oraforgetech.com
+    MCP_ALLOWED_HOSTS=linux-mcp.oraforgetech.com
+    OAUTH_OWNER_PASSWORD=<paste a newly generated unique passphrase>
+    OAUTH_DB_PATH=/opt/linux-mcp/data/oauth.sqlite3
+    OAUTH_ALLOWED_REDIRECT_HOSTS=chatgpt.com,chat.openai.com,platform.openai.com,claude.ai,localhost,127.0.0.1,gemini.google.com,aistudio.google.com
+
+    SSH_HOST=127.0.0.1
+    SSH_PORT=22
+    SSH_USERNAME=root
+    SSH_KEY_PATH=/etc/linux-mcp/ssh/id_ed25519
+    SSH_KNOWN_HOSTS_PATH=/etc/linux-mcp/ssh/known_hosts
+    SSH_CONNECT_TIMEOUT_SECONDS=15
+
+    DEFAULT_WORKING_DIRECTORY=/root
+    COMMAND_TIMEOUT_SECONDS=120
+    COMMAND_MAX_TIMEOUT_SECONDS=1800
+    MAX_COMMAND_LENGTH=32768
+    MAX_OUTPUT_BYTES=65536
+    MAX_FILE_BYTES=1048576
+    COMMAND_AUDIT_LOG=/opt/linux-mcp/data/command_audit.jsonl
+
+Set ownership so only root can edit the environment and the service can read it:
+
+    sudo chown root:linux-mcp /opt/linux-mcp/.env
+    sudo chmod 0640 /opt/linux-mcp/.env
+
+### 7. Install and start systemd
+
+    sudo cp /opt/linux-mcp/deploy/linux-mcp.service /etc/systemd/system/linux-mcp.service
+    sudo systemctl daemon-reload
+    sudo systemctl enable --now linux-mcp
+    sudo systemctl status linux-mcp
+    sudo journalctl -u linux-mcp -f
+
+The app listens only on 127.0.0.1:5000. The process runs as local user linux-mcp, but its SSH identity authenticates as remote user root.
+
+### 8. Nginx and HTTPS
+
+    sudo cp /opt/linux-mcp/deploy/nginx-linux-mcp.conf /etc/nginx/sites-available/linux-mcp
+    sudo ln -s /etc/nginx/sites-available/linux-mcp /etc/nginx/sites-enabled/linux-mcp
+    sudo nginx -t
+    sudo systemctl reload nginx
+    sudo certbot --nginx -d linux-mcp.oraforgetech.com
+
+Open inbound ports 80 and 443. Do not expose 5000 publicly.
+
+Verify:
+
+    curl -fsS https://linux-mcp.oraforgetech.com/health
+    curl -fsS https://linux-mcp.oraforgetech.com/.well-known/oauth-authorization-server
+
+MCP URL: https://linux-mcp.oraforgetech.com/mcp
+
+## Connect the AI coding clients
 
 ### ChatGPT
 
-1. Open ChatGPT's custom MCP server / connector settings.
-2. Add the server URL shown above, including `/mcp`.
-3. Choose OAuth authentication.
-4. Complete the owner-passphrase approval page.
-5. Confirm the tools `get_host_info` and `run_command` appear.
+Add a custom remote MCP connector with URL https://linux-mcp.oraforgetech.com/mcp, select OAuth, complete the owner approval page, and approve the connection. Then use a coding-capable ChatGPT workflow and ask it to inspect the remote repository through the SSH tools.
 
 ### Claude
 
-1. Open **Customize → Connectors → Add custom connector** (the menu can vary by plan).
-2. Enter the remote MCP URL ending in `/mcp`.
-3. Select OAuth.
-4. Choose **Register automatically (DCR)** / automatic registration.
-5. Complete the owner-passphrase approval page.
-
-For a manually registered Claude OAuth client, add `https://claude.ai/api/mcp/auth_callback` as its redirect URI and ensure `claude.ai` is in `OAUTH_ALLOWED_REDIRECT_HOSTS`.
+Add a custom remote connector with the same /mcp URL and OAuth. Use automatic registration / DCR when offered. If manually configuring OAuth, the Claude callback is https://claude.ai/api/mcp/auth_callback; claude.ai is included in the default redirect allowlist.
 
 ### Gemini CLI
 
-Gemini CLI supports OAuth discovery for remote MCP servers over HTTP. Add this server to `~/.gemini/settings.json` under `mcpServers`:
+Add the following under mcpServers in ~/.gemini/settings.json:
 
-```json
-{
-  "mcpServers": {
-    "linux-server": {
-      "url": "https://linux-mcp.tech.com/mcp"
+    {
+      "mcpServers": {
+        "linux-server": {
+          "url": "https://linux-mcp.oraforgetech.com/mcp"
+        }
+      }
     }
-  }
-}
-```
 
-Restart Gemini CLI, inspect `/mcp`, and complete the browser OAuth flow when prompted. OAuth browser callbacks need a browser-capable local environment; a headless shell without a browser callback may not complete the interactive flow.
+Restart Gemini CLI and complete the OAuth flow when prompted. This guide describes Gemini CLI's remote MCP integration; availability differs across Gemini app surfaces.
 
-**Gemini CLI is the confirmed Google client path documented here.** Do not assume that every Gemini web/app surface currently exposes arbitrary custom remote MCP connectors.
+## Example coding workflow
 
-## Tool reference
+A coding model can use the tools in this sequence:
 
-### `get_host_info()`
+1. get_remote_host_info — confirm it reached pawatax-prod as UID 0.
+2. ssh_list_directory("/var/www") — discover the application folders.
+3. ssh_list_directory("/var/www/my-app") and ssh_read_file(...) — inspect the project.
+4. ssh_write_file(...) — change code or configuration files.
+5. ssh_exec("git status --short && ...", working_directory="/var/www/my-app") — run tests, Git, package managers and service commands.
 
-Returns hostname, OS, kernel, Python version, uptime, current OS user, whether the process is root, and filesystem usage for `/`.
+The models are not receiving a desktop or terminal UI; they are using MCP tools to perform the same kinds of remote operations a terminal coding agent performs.
 
-### `run_command(command, working_directory="", timeout_seconds=120)`
+## Operations
 
-Runs the supplied command through Bash login-shell mode.
+- Follow-up command logs: sudo journalctl -u linux-mcp -f
+- Restart after config changes: sudo systemctl restart linux-mcp
+- Update application: cd /opt/linux-mcp && sudo git pull && sudo /opt/linux-mcp/.venv/bin/pip install /opt/linux-mcp && sudo systemctl restart linux-mcp
+- Revoke all registered clients: stop the service and securely remove /opt/linux-mcp/data/oauth.sqlite3, then restart. This forces all clients to register/authorize again.
+- SSH key rotation: create a new key, add its public half to root's authorized_keys, update SSH_KEY_PATH, test the connection, then remove the old public-key line.
 
-Parameters:
+## Development
 
-- `command` (required): complete Bash command or script
-- `working_directory` (optional): absolute or relative directory on the server; defaults to the process working directory
-- `timeout_seconds` (optional): defaults to 120; maximum controlled by `COMMAND_MAX_TIMEOUT_SECONDS`
+    python -m pip install -e ".[dev]"
+    ruff check src tests
+    pytest
 
-The response includes `exit_code`, `stdout`, `stderr`, `timed_out`, `duration_seconds` and `output_truncated`. A non-zero exit code is a command failure; the tool returns the result rather than hiding it.
-
-Examples:
-
-- `whoami && id`
-- `df -h && free -h`
-- `systemctl status nginx --no-pager`
-- `journalctl -u linux-mcp -n 100 --no-pager`
-- `find /var/log -maxdepth 2 -type f`
-- `apt update`
-
-Commands execute non-interactively; commands that require a password prompt or TTY need a non-interactive equivalent.
-
-## Operational notes
-
-- The OAuth login is intentionally single-owner. Anyone who knows the owner passphrase can approve a client. All approved clients receive equivalent shell permissions.
-- OAuth access tokens expire; refresh tokens rotate. The OAuth database must persist across restarts.
-- Revoke a client by disconnecting it in the AI client and/or using OAuth token revocation. Deleting `data/oauth.sqlite3` revokes all registered clients and sessions.
-- `COMMAND_AUDIT_LOG` records command hashes and metadata, not raw command contents, to avoid recording embedded secrets. Protect this file because it reveals administrative activity.
-- Keep the application port private behind HTTPS. Never expose unauthenticated shell execution.
-- The command timeout is a limit on the foreground process group, not a security sandbox. A command can intentionally launch detached processes.
-- This is a superuser administration interface, not a multi-tenant product. Do not expose it to customers or share the owner passphrase.
-- Review every command and its output. An AI can be manipulated by malicious content it reads from the server; prompt injection can cause it to suggest or execute dangerous commands.
-
-## Development and tests
-
-```bash
-python -m pip install -e ".[dev]"
-ruff check src tests
-pytest
-```
-
-CI runs Ruff and Pytest on Python 3.11 and 3.12.
+GitHub Actions runs Ruff and Pytest on Python 3.11 and 3.12.
 
 ## License
 
