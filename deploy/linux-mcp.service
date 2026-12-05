@@ -1,0 +1,24 @@
+[Unit]
+Description=Oraforge Linux MCP - OAuth-protected remote server administration
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/opt/linux-mcp
+EnvironmentFile=/opt/linux-mcp/.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/linux-mcp/.venv/bin/linux-mcp --transport streamable-http
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=false
+PrivateTmp=true
+ProtectSystem=off
+ProtectHome=false
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target
