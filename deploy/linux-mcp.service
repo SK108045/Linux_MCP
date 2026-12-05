@@ -15,7 +15,6 @@ Restart=on-failure
 RestartSec=5
 UMask=0077
 NoNewPrivileges=false
-PrivateTmp=true
 ProtectSystem=off
 ProtectHome=false
 LimitNOFILE=65535
