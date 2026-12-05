@@ -279,6 +279,142 @@ async def write_remote_file(
     }
 
 
+def _prepare_file_batch(
+    files: list[dict[str, Any]], settings: Settings
+) -> list[dict[str, Any]]:
+    """Validate a bounded batch of UTF-8 file replacements before opening SSH."""
+    if not isinstance(files, list) or not files:
+        raise ValueError("files must be a non-empty list.")
+    if len(files) > 20:
+        raise ValueError("A batch can contain at most 20 files.")
+
+    prepared: list[dict[str, Any]] = []
+    seen_paths: set[str] = set()
+    total_bytes = 0
+
+    for index, item in enumerate(files):
+        if not isinstance(item, dict):
+            raise ValueError(f"files[{index}] must be an object.")
+        if set(item) - {"path", "content", "file_mode"}:
+            raise ValueError(f"files[{index}] contains unsupported fields.")
+        path = item.get("path")
+        content = item.get("content")
+        file_mode = item.get("file_mode", 0o644)
+
+        if not isinstance(path, str) or not path.strip() or path != path.strip():
+            raise ValueError(f"files[{index}].path must be a non-empty path without surrounding whitespace.")
+        if "\0" in path:
+            raise ValueError(f"files[{index}].path cannot contain a null byte.")
+        normalized_path = posixpath.normpath(path)
+        if normalized_path in seen_paths:
+            raise ValueError(f"Duplicate target path in batch: {path}")
+        seen_paths.add(normalized_path)
+
+        if not isinstance(content, str):
+            raise ValueError(f"files[{index}].content must be a UTF-8 text string.")
+        if isinstance(file_mode, bool) or not isinstance(file_mode, int):
+            raise ValueError(f"files[{index}].file_mode must be an integer.")
+        if not 0 <= file_mode <= 0o7777:
+            raise ValueError(f"files[{index}].file_mode must be a valid POSIX permission mode.")
+
+        data = content.encode("utf-8")
+        if len(data) > settings.max_file_bytes:
+            raise ValueError(
+                f"{path} exceeds MAX_FILE_BYTES ({settings.max_file_bytes})."
+            )
+        total_bytes += len(data)
+        if total_bytes > 5 * 1024 * 1024:
+            raise ValueError("A batch cannot exceed 5 MiB in total.")
+
+        temporary_path = f"{path}.linux-mcp-{os.urandom(8).hex()}.tmp"
+        prepared.append(
+            {
+                "path": path,
+                "content": data,
+                "file_mode": file_mode,
+                "temporary_path": temporary_path,
+            }
+        )
+
+    return prepared
+
+
+async def write_remote_files(
+    files: list[dict[str, Any]],
+    *,
+    create_parents: bool,
+    settings: Settings,
+) -> dict[str, Any]:
+    """Stage multiple UTF-8 files, then atomically rename each target into place."""
+    prepared = _prepare_file_batch(files, settings)
+    staged: list[dict[str, Any]] = []
+
+    async with open_ssh(settings) as connection:
+        async with connection.start_sftp_client() as sftp:
+            if create_parents:
+                parents = {
+                    posixpath.dirname(item["path"]) or "."
+                    for item in prepared
+                }
+                for parent in sorted(parents, key=lambda value: value.count("/")):
+                    await sftp.makedirs(parent, exist_ok=True)
+
+            try:
+                # Stage every file before replacing any destination.
+                for item in prepared:
+                    async with sftp.open(item["temporary_path"], "wb") as remote_file:
+                        await remote_file.write(item["content"])
+                        await remote_file.chmod(item["file_mode"])
+                    staged.append(item)
+            except Exception:
+                for item in staged + [item]:
+                    try:
+                        await sftp.remove(item["temporary_path"])
+                    except (OSError, asyncssh.Error):
+                        pass
+                raise
+
+            committed: list[dict[str, Any]] = []
+            for index, item in enumerate(prepared):
+                try:
+                    # Atomic for this individual file on servers supporting posix-rename.
+                    await sftp.posix_rename(item["temporary_path"], item["path"])
+                except Exception as exc:
+                    remaining = prepared[index:]
+                    for pending in remaining:
+                        try:
+                            await sftp.remove(pending["temporary_path"])
+                        except (OSError, asyncssh.Error):
+                            pass
+                    return {
+                        "status": "partial_failure" if committed else "failed",
+                        "files_written": len(committed),
+                        "total_files": len(prepared),
+                        "committed_files": committed,
+                        "failed_path": item["path"],
+                        "not_committed": [pending["path"] for pending in remaining],
+                        "error": f"{type(exc).__name__}: {exc}",
+                        "atomicity": "Each replacement is atomic; the multi-file batch is not transactional.",
+                    }
+
+                committed.append(
+                    {
+                        "path": item["path"],
+                        "bytes_written": len(item["content"]),
+                        "file_mode": oct(item["file_mode"]),
+                    }
+                )
+
+    return {
+        "status": "success",
+        "files_written": len(committed),
+        "total_files": len(prepared),
+        "total_bytes_written": sum(item["bytes_written"] for item in committed),
+        "files": committed,
+        "atomicity": "All files were staged first; each replacement is atomic, but the batch is not transactional.",
+    }
+
+
 async def list_remote_directory(
     path: str,
     *,

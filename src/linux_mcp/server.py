@@ -22,6 +22,7 @@ from .ssh_client import (
     open_ssh,
     read_remote_file,
     write_remote_file,
+    write_remote_files,
 )
 
 logging.basicConfig(
@@ -121,6 +122,26 @@ async def ssh_write_file(
         path,
         content,
         file_mode=file_mode,
+        create_parents=create_parents,
+        settings=settings,
+    )
+
+
+@tool
+async def ssh_write_files(
+    files: list[dict[str, Any]],
+    create_parents: bool = False,
+) -> dict[str, Any]:
+    """Write multiple remote UTF-8 text files in one SFTP tool call.
+
+    Each files item must contain path and content, with optional file_mode (default 0644).
+    Supports up to 20 files, 1 MiB per file and 5 MiB total. All files are staged before
+    replacement. Each file replacement is atomic, but the complete batch is not a
+    transaction: inspect status and committed_files if a replacement fails midway.
+    """
+    settings = Settings.from_env()
+    return await write_remote_files(
+        files,
         create_parents=create_parents,
         settings=settings,
     )

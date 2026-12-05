@@ -11,6 +11,7 @@ The AI clients connect to this service over MCP + OAuth. The MCP service then ma
 | ssh_exec | Run arbitrary Bash commands on the remote server |
 | ssh_read_file | Read remote source/configuration files over SFTP |
 | ssh_write_file | Create or atomically replace remote text files over SFTP |
+| ssh_write_files | Stage and replace up to 20 remote text files in one tool call |
 | ssh_list_directory | Browse remote directories, including hidden files |
 | ssh_get_file_info | Inspect file type, size, owner IDs and permissions |
 | get_remote_host_info | Verify the remote hostname, OS, SSH user and UID |
@@ -47,7 +48,8 @@ The requested target account is root. Successful root SSH authentication means c
 - Keep port 5000 bound to 127.0.0.1; expose the service only through HTTPS.
 - The OAuth approval flow is one-owner. Anyone who knows the owner passphrase can authorize a client. All authorized clients receive equivalent SSH root access.
 - The command audit log records a SHA-256 command hash and metadata, not command text or output.
-- Output and file read/write sizes are bounded. These limits do not restrict what commands the remote root account can execute.
+- Output and file operations are bounded: 1 MiB per text file, 20 files and 5 MiB per batch. These limits do not restrict what commands the remote root account can execute.
+- `ssh_write_files` stages all files before replacement and uses atomic rename per file. A multi-file batch is not a transaction; a failure during the replacement phase can leave earlier files committed.
 - A command timeout sends TERM and then KILL to the SSH process channel as best effort. Some detached/background processes can survive a client timeout.
 - AI-readable server content is untrusted. A malicious README, log or script can contain prompt injection intended to trick the model into executing unsafe commands.
 
@@ -252,7 +254,7 @@ A coding model can use the tools in this sequence:
 1. get_remote_host_info — confirm it reached pawatax-prod as UID 0.
 2. ssh_list_directory("/var/www") — discover the application folders.
 3. ssh_list_directory("/var/www/my-app") and ssh_read_file(...) — inspect the project.
-4. ssh_write_file(...) — change code or configuration files.
+4. ssh_write_file(...) — change one file, or `ssh_write_files([{path, content}, ...])` — stage and replace several files in one tool call.
 5. ssh_exec("git status --short && ...", working_directory="/var/www/my-app") — run tests, Git, package managers and service commands.
 
 The models are not receiving a desktop or terminal UI; they are using MCP tools to perform the same kinds of remote operations a terminal coding agent performs.
@@ -271,7 +273,7 @@ The models are not receiving a desktop or terminal UI; they are using MCP tools 
     ruff check src tests
     pytest
 
-GitHub Actions runs Ruff and Pytest on Python 3.11 and 3.12.
+GitHub Actions runs Ruff and Pytest on Python 3.11, 3.12, 3.13 and 3.14.
 
 ## License
 

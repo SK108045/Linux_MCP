@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from linux_mcp.config import Settings
-from linux_mcp.ssh_client import _capture_stream, build_remote_command
+from linux_mcp.ssh_client import _capture_stream, _prepare_file_batch, build_remote_command
 
 
 def test_remote_command_quotes_directory_and_script():
@@ -71,3 +71,56 @@ def test_missing_known_hosts_is_rejected(tmp_path, monkeypatch):
     settings.ssh_known_hosts_path.unlink()
     with pytest.raises(ValueError, match="known_hosts file does not exist"):
         settings.validate_http()
+
+
+
+def test_prepare_file_batch_accepts_multiple_files_and_defaults_mode(tmp_path, monkeypatch):
+    settings = make_settings(tmp_path, monkeypatch)
+    prepared = _prepare_file_batch(
+        [
+            {"path": "/srv/app/main.py", "content": "print('hello')"},
+            {"path": "/srv/app/config.py", "content": "DEBUG = False", "file_mode": 0o600},
+        ],
+        settings,
+    )
+
+    assert [item["path"] for item in prepared] == [
+        "/srv/app/main.py",
+        "/srv/app/config.py",
+    ]
+    assert prepared[0]["file_mode"] == 0o644
+    assert prepared[1]["file_mode"] == 0o600
+    assert prepared[0]["content"] == b"print('hello')"
+    assert all(item["temporary_path"].endswith(".tmp") for item in prepared)
+
+
+def test_prepare_file_batch_rejects_duplicate_normalized_paths(tmp_path, monkeypatch):
+    settings = make_settings(tmp_path, monkeypatch)
+    with pytest.raises(ValueError, match="Duplicate target path"):
+        _prepare_file_batch(
+            [
+                {"path": "/srv/app/main.py", "content": "first"},
+                {"path": "/srv/app/../app/main.py", "content": "second"},
+            ],
+            settings,
+        )
+
+
+def test_prepare_file_batch_rejects_more_than_twenty_files(tmp_path, monkeypatch):
+    settings = make_settings(tmp_path, monkeypatch)
+    files = [{"path": f"/srv/app/file-{index}.txt", "content": "x"} for index in range(21)]
+    with pytest.raises(ValueError, match="at most 20 files"):
+        _prepare_file_batch(files, settings)
+
+
+def test_prepare_file_batch_rejects_total_size_over_five_mib(tmp_path, monkeypatch):
+    settings = make_settings(tmp_path, monkeypatch)
+    # Each entry remains under MAX_FILE_BYTES; the aggregate exceeds the batch cap.
+    monkeypatch.setenv("MAX_FILE_BYTES", str(1024 * 1024))
+    settings = Settings.from_env()
+    files = [
+        {"path": f"/srv/app/file-{index}.txt", "content": "x" * (1024 * 1024)}
+        for index in range(6)
+    ]
+    with pytest.raises(ValueError, match="5 MiB"):
+        _prepare_file_batch(files, settings)
