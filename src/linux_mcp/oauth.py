@@ -1,6 +1,6 @@
-"""A small OAuth 2.1 login for ONE owner, so ChatGPT can connect.
+"""A small OAuth 2.1 login for ONE owner and multiple remote MCP clients.
 
-ChatGPT cannot send a fixed bearer token. It wants OAuth. The `mcp` library
+Remote MCP clients can use OAuth instead of a shared static bearer token. The `mcp` library
 already does the hard parts (client registration, PKCE, the /authorize,
 /token and /register routes). This file adds what the library leaves to us:
 
