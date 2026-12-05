@@ -302,7 +302,9 @@ def _prepare_file_batch(
         file_mode = item.get("file_mode", 0o644)
 
         if not isinstance(path, str) or not path.strip() or path != path.strip():
-            raise ValueError(f"files[{index}].path must be a non-empty path without surrounding whitespace.")
+            raise ValueError(
+                f"files[{index}].path must be a non-empty path without surrounding whitespace."
+            )
         if "\0" in path:
             raise ValueError(f"files[{index}].path cannot contain a null byte.")
         normalized_path = posixpath.normpath(path)
@@ -367,9 +369,10 @@ async def write_remote_files(
                         await remote_file.chmod(item["file_mode"])
                     staged.append(item)
             except Exception:
-                for item in staged + [item]:
+                cleanup_items = [*staged, item]
+                for staged_item in cleanup_items:
                     try:
-                        await sftp.remove(item["temporary_path"])
+                        await sftp.remove(staged_item["temporary_path"])
                     except (OSError, asyncssh.Error):
                         pass
                 raise
@@ -394,7 +397,10 @@ async def write_remote_files(
                         "failed_path": item["path"],
                         "not_committed": [pending["path"] for pending in remaining],
                         "error": f"{type(exc).__name__}: {exc}",
-                        "atomicity": "Each replacement is atomic; the multi-file batch is not transactional.",
+                        "atomicity": (
+                            "Each replacement is atomic; the multi-file batch "
+                            "is not transactional."
+                        ),
                     }
 
                 committed.append(
@@ -411,7 +417,10 @@ async def write_remote_files(
         "total_files": len(prepared),
         "total_bytes_written": sum(item["bytes_written"] for item in committed),
         "files": committed,
-        "atomicity": "All files were staged first; each replacement is atomic, but the batch is not transactional.",
+        "atomicity": (
+            "All files were staged first; each replacement is atomic, "
+            "but the batch is not transactional."
+        ),
     }
 
 
