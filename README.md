@@ -1,4 +1,4 @@
-# Oraforge Linux MCP
+# Linux MCP
 
 Remote Linux administration over the Model Context Protocol (MCP).
 
