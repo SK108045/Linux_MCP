@@ -12,6 +12,7 @@ license = { text = "MIT" }
 authors = [{ name = "Oraforge Technologies" }]
 dependencies = [
   "mcp>=2,<3",
+  "asyncssh>=2.21,<3",
   "python-dotenv>=1.0",
   "uvicorn[standard]>=0.30",
 ]
